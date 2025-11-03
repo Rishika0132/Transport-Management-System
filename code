@@ -1,0 +1,628 @@
+"""
+transport_management_menu.py
+Simple menu: Transport Management System
+Option 1: Add passenger (asks details, validates, inserts into passenger table)
+"""
+import sqlite3
+import re
+
+DB_FILE = "transport_management.db"
+
+#----------------passenger validation helper--------------------
+def valid_age(age_str):
+    if not age_str.isdigit():
+        return False
+    age = int(age_str)
+    return 0 < age <= 120
+
+def valid_gender(g):
+    if not g:
+        return False
+    g = g.strip().upper()
+    return g in ('M', 'F')
+
+def valid_contact(c):
+    # exactly 10 digits
+    return bool(re.fullmatch(r'\d{10}', c.strip()))
+
+def valid_capacity(cap_str):
+    return cap_str.isdigit() and int(cap_str) > 0
+
+def valid_price(price_str):
+    return price_str.replace('.', '', 1).isdigit() and float(price_str) > 0
+
+
+# ====================== TABLE CREATION ======================
+CREATE_PASSENGER_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS passenger (
+    passenger_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    age INTEGER NOT NULL,
+    gender TEXT NOT NULL CHECK (gender IN ('M','F')),
+    contact TEXT UNIQUE NOT NULL CHECK (length(contact) = 10 AND contact GLOB '[0-9]*'),
+    address TEXT NOT NULL
+);
+"""
+CREATE_VEHICLE_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS vehicle (
+    vehicle_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    vehicle_type TEXT NOT NULL,
+    capacity INTEGER NOT NULL CHECK (capacity > 0),
+    registration_number TEXT UNIQUE NOT NULL
+);
+"""
+
+CREATE_ROUTES_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS routes (
+    route_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    distance_km REAL NOT NULL,
+    fare REAL NOT NULL,
+    departure_time TEXT NOT NULL,
+    arrival_time TEXT NOT NULL,
+    vehicle_id INTEGER,
+    FOREIGN KEY (vehicle_id) REFERENCES vehicle(vehicle_id)
+);
+"""
+CREATE_MEAL_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS meal (
+    meal_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    food_name TEXT NOT NULL,
+    price REAL NOT NULL CHECK (price > 0)
+);
+"""
+
+CREATE_BOOKING_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS booking (
+    booking_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    passenger_id INTEGER NOT NULL,
+    route_id INTEGER NOT NULL,
+    vehicle_id INTEGER,
+    seat_number TEXT NOT NULL,
+    booking_date TEXT NOT NULL,
+    travel_date TEXT NOT NULL,
+    meal_id INTEGER,
+    storage_id INTEGER UNIQUE,
+    num_lockers INTEGER DEFAULT 0,
+    FOREIGN KEY (passenger_id) REFERENCES passenger(passenger_id),
+    FOREIGN KEY (route_id) REFERENCES routes(route_id),
+    FOREIGN KEY (vehicle_id) REFERENCES vehicle(vehicle_id),
+    FOREIGN KEY (meal_id) REFERENCES meal(meal_id)
+);
+"""
+
+
+def init_db():
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute(CREATE_PASSENGER_TABLE_SQL)
+    cursor.execute(CREATE_VEHICLE_TABLE_SQL)
+    cursor.execute(CREATE_ROUTES_TABLE_SQL)
+    cursor.execute(CREATE_MEAL_TABLE_SQL)       
+    cursor.execute(CREATE_BOOKING_TABLE_SQL)  
+    conn.commit()
+    conn.close()
+
+
+#**************** insert passenger details ***************************
+
+
+def add_passenger_interactive():
+    print("\n--- Add Passenger ---")
+    name = input("Enter name: ").strip()
+    while not name:
+        print("Name cannot be empty.")
+        name = input("Enter name: ").strip()
+
+    age_str = input("Enter age: ").strip()
+    while not valid_age(age_str):
+        print("Invalid age. Enter a number between 1 and 120.")
+        age_str = input("Enter age: ").strip()
+    age = int(age_str)
+
+    gender = input("Enter gender (M/F): ").strip().upper()
+    while not valid_gender(gender):
+        print("Invalid gender. Enter 'M' or 'F'.")
+        gender = input("Enter gender (M/F): ").strip().upper()
+
+    contact = input("Enter contact (10 digits): ").strip()
+    while not valid_contact(contact):
+        print("Invalid contact. It must be exactly 10 digits (numbers only).")
+        contact = input("Enter contact (10 digits): ").strip()
+
+    address = input("Enter address: ").strip()
+    while not address:
+        print("Address cannot be empty.")
+        address = input("Enter address: ").strip()
+
+    # Insert into DB
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO passenger (name, age, gender, contact, address) VALUES (?, ?, ?, ?, ?);",
+            (name, age, gender, contact, address)
+        )
+        conn.commit()
+        pid = cursor.lastrowid
+        print(f"\nPassenger added successfully with passenger_id = {pid}.\n")
+    except sqlite3.IntegrityError as e:
+        # likely UNIQUE constraint on contact or CHECK violation
+        print("\nError: Could not insert passenger. Details:", e)
+    except Exception as e:
+        print("\nUnexpected error:", e)
+    finally:
+        conn.close()
+
+def view_passengers():
+    # small helper to check inserted data
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute("SELECT passenger_id, name, age, gender, contact, address FROM passenger;")
+    rows = cursor.fetchall()
+    if not rows:
+        print("\nNo passengers found.\n")
+    else:
+        print("\nPassengers:")
+        print("{:<5} {:<20} {:<4} {:<6} {:<12} {:<20}".format("ID","Name","Age","Gender","Contact","Address"))
+        print("-" * 70)
+        for r in rows:
+            print("{:<5} {:<20} {:<4} {:<6} {:<12} {:<20}".format(*r))
+        print()
+    conn.close()
+
+#*************** add routes detail**********************
+def add_route_interactive():
+    print("\n--- Add Route ---")
+    source = input("Enter source: ").strip()
+    while not source:
+        source = input("Source cannot be empty. Enter again: ").strip()
+
+    destination = input("Enter destination: ").strip()
+    while not destination:
+        destination = input("Destination cannot be empty. Enter again: ").strip()
+
+    distance_str = input("Enter distance (in km): ").strip()
+    while not distance_str.replace('.', '', 1).isdigit():
+        distance_str = input("Invalid distance. Enter again: ").strip()
+    distance_km = float(distance_str)
+
+    fare_str = input("Enter fare: ").strip()
+    while not fare_str.replace('.', '', 1).isdigit():
+        fare_str = input("Invalid fare. Enter again: ").strip()
+    fare = float(fare_str)
+
+    departure_time = input("Enter departure time (HH:MM): ").strip()
+    arrival_time = input("Enter arrival time (HH:MM): ").strip()
+
+    #  Show vehicles for selection
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute("SELECT vehicle_id, vehicle_type, registration_number FROM vehicle;")
+    vehicles = cursor.fetchall()
+    if not vehicles:
+        print("\n No vehicles found. Please add a vehicle first.\n")
+        conn.close()
+        return
+
+    print("\nAvailable Vehicles:")
+    for v in vehicles:
+        print(f"ID: {v[0]} | Type: {v[1]} | Reg. No: {v[2]}")
+    vehicle_id_str = input("Enter vehicle_id to assign this route: ").strip()
+    while not vehicle_id_str.isdigit():
+        vehicle_id_str = input("Invalid vehicle_id. Enter again: ").strip()
+    vehicle_id = int(vehicle_id_str)
+
+    #  Insert route with linked vehicle
+    try:
+        cursor.execute("""
+            INSERT INTO routes (source, destination, distance_km, fare, departure_time, arrival_time, vehicle_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?);
+        """, (source, destination, distance_km, fare, departure_time, arrival_time, vehicle_id))
+        conn.commit()
+        rid = cursor.lastrowid
+        print(f"\nRoute added successfully with route_id = {rid} (linked to vehicle_id = {vehicle_id}).\n")
+    except Exception as e:
+        print("\nError adding route:", e)
+    finally:
+        conn.close()
+
+
+# --- Optional helper to view all routes ---
+def view_routes():
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM routes;")
+    rows = cursor.fetchall()
+    if not rows:
+        print("\nNo routes found.\n")
+    else:
+        print("\nRoutes:")
+        print("{:<5} {:<15} {:<15} {:<10} {:<8} {:<10} {:<10}".format(
+            "ID","Source","Destination","Distance","Fare","Departure","Arrival"))
+        print("-"*80)
+        for r in rows:
+            print("{:<5} {:<15} {:<15} {:<10} {:<8} {:<10} {:<10}".format(*r))
+        print()
+    conn.close()
+
+#***************  insert vehicle details*******************
+
+def add_vehicle_interactive():
+    print("\n--- Add Vehicle ---")
+    vehicle_type = input("Enter vehicle type: ").strip()
+    while not vehicle_type:
+        print("Vehicle type cannot be empty.")
+        vehicle_type = input("Enter vehicle type: ").strip()
+
+    capacity_str = input("Enter capacity: ").strip()
+    while not valid_capacity(capacity_str):
+        print("Invalid capacity. Must be a positive number.")
+        capacity_str = input("Enter capacity: ").strip()
+    capacity = int(capacity_str)
+
+    registration_number = input("Enter registration number: ").strip()
+    while not registration_number:
+        print("Registration number cannot be empty.")
+        registration_number = input("Enter registration number: ").strip()
+
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO vehicle (vehicle_type, capacity, registration_number) VALUES (?, ?, ?);",
+            (vehicle_type, capacity, registration_number)
+        )
+        conn.commit()
+        vid = cursor.lastrowid
+        print(f"\nVehicle added successfully with vehicle_id = {vid}.\n")
+    except sqlite3.IntegrityError as e:
+        print("\nError: Could not insert vehicle. Details:", e)
+    finally:
+        conn.close()
+
+        
+
+#****************view vehicle details********************
+
+def view_vehicles():
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute("SELECT vehicle_id, vehicle_type, capacity, registration_number FROM vehicle;")
+    rows = cursor.fetchall()
+    if not rows:
+        print("\nNo vehicles found.\n")
+    else:
+        print("\nVehicles:")
+        print("{:<5} {:<15} {:<10} {:<20}".format("ID","Type","Capacity","Reg. No"))
+        print("-" * 60)
+        for r in rows:
+            print("{:<5} {:<15} {:<10} {:<20}".format(*r))
+        print()
+    conn.close()
+
+
+#*****************  add meal *********************
+
+def add_meal_interactive():
+    print("\n--- Add Meal ---")
+    food_name = input("Enter food name: ").strip()
+    while not food_name:
+        food_name = input("Food name cannot be empty. Enter again: ").strip()
+
+    price_str = input("Enter price: ").strip()
+    while not valid_price(price_str):
+        price_str = input("Invalid price. Enter again: ").strip()
+    price = float(price_str)
+
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        cursor.execute("INSERT INTO meal (food_name, price) VALUES (?, ?);", (food_name, price))
+        conn.commit()
+        mid = cursor.lastrowid
+        print(f"\nMeal added successfully with meal_id = {mid}.\n")
+    except Exception as e:
+        print("\nError adding meal:", e)
+    finally:
+        conn.close()
+
+
+#**************** allocate storage ********************
+def add_storage_interactive():
+    print("\n--- Allocate Storage ---")
+    num_lockers_str = input("Enter number of lockers: ").strip()
+    while not num_lockers_str.isdigit() or int(num_lockers_str) <= 0:
+        num_lockers_str = input("Invalid number. Enter again: ").strip()
+    num_lockers = int(num_lockers_str)
+
+    charges_str = input("Enter storage charges: ").strip()
+    while not valid_price(charges_str):
+        charges_str = input("Invalid charges. Enter again: ").strip()
+    charges = float(charges_str)
+
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        cursor.execute("INSERT INTO storage (num_lockers, charges) VALUES (?, ?);", (num_lockers, charges))
+        conn.commit()
+        sid = cursor.lastrowid
+        print(f"\nStorage allocated successfully with storage_id = {sid}.\n")
+    except Exception as e:
+        print("\nError allocating storage:", e)
+    finally:
+        conn.close()
+
+#**************** booking **************8
+
+def add_booking_interactive():
+    print("\n--- Add Booking ---")
+
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+
+    # Show available passengers
+    cursor.execute("SELECT passenger_id, name FROM passenger;")
+    passengers = cursor.fetchall()
+    if not passengers:
+        print(" No passengers found. Please add a passenger first.\n")
+        conn.close()
+        return
+    print("\nAvailable Passengers:")
+    for p in passengers:
+        print(f"ID: {p[0]} | Name: {p[1]}")
+    passenger_id = input("Enter passenger_id: ").strip()
+    while not passenger_id.isdigit():
+        passenger_id = input("Invalid input. Enter passenger_id again: ").strip()
+    passenger_id = int(passenger_id)
+
+    # Show available routes
+    cursor.execute("SELECT route_id, source, destination FROM routes;")
+    routes = cursor.fetchall()
+    if not routes:
+        print(" No routes found. Please add a route first.\n")
+        conn.close()
+        return
+    print("\nAvailable Routes:")
+    for r in routes:
+        print(f"ID: {r[0]} | {r[1]} -> {r[2]}")
+    route_id = input("Enter route_id: ").strip()
+    while not route_id.isdigit():
+        route_id = input("Invalid input. Enter route_id again: ").strip()
+    route_id = int(route_id)
+
+    # Get vehicle from route
+    cursor.execute("SELECT vehicle_id FROM routes WHERE route_id = ?;", (route_id,))
+    result = cursor.fetchone()
+    vehicle_id = result[0] if result and result[0] else None
+
+    # Seat Number
+    seat_number = input("Enter seat number: ").strip()
+    while not seat_number:
+        seat_number = input("Seat number cannot be empty. Enter again: ").strip()
+
+    # Booking & Travel Dates
+    booking_date = input("Enter booking date (YYYY-MM-DD): ").strip()
+    travel_date = input("Enter travel date (YYYY-MM-DD): ").strip()
+
+   # --- Meal selection ---
+    cursor.execute("SELECT meal_id, food_name, price FROM meal;")
+    meals = cursor.fetchall()
+    meal_id = None
+
+    if meals:
+        print("\nWhat food would you like to eat?")
+        print("Available Meals:")
+        print("{:<5} {:<20} {:<10}".format("ID", "Food Name", "Price"))
+        print("-" * 40)
+    for m in meals:
+        print("{:<5} {:<20} ₹{:<10}".format(m[0], m[1], m[2]))
+
+    while True:
+        mid_str = input("Enter meal_id from the list (or press Enter to skip): ").strip()
+        if mid_str == "":  # allow skipping meal
+            break
+        elif mid_str.isdigit() and any(m[0] == int(mid_str) for m in meals):
+             meal_id = int(mid_str)
+             break
+        else:
+            print(" Invalid meal_id. Please select a valid one from the list.")
+    else:
+         print("\n No meals available. Please add some meals first if needed.\n")
+
+
+     # --- Ask user for storage lockers ---
+    num_lockers_str = input("Enter number of storage lockers required (0 for none): ").strip()
+    while not num_lockers_str.isdigit() or int(num_lockers_str) < 0:
+        num_lockers_str = input("Invalid input. Enter 0 or a positive number: ").strip()
+    num_lockers = int(num_lockers_str)
+
+    # Generate unique storage ID manually
+    storage_id = None
+    if num_lockers > 0:
+        cursor.execute("SELECT IFNULL(MAX(storage_id), 0) + 1 FROM booking;")
+        storage_id = cursor.fetchone()[0]
+
+
+        # Insert into booking
+    try:
+        cursor.execute("""
+            INSERT INTO booking (passenger_id, route_id, vehicle_id, seat_number, booking_date, travel_date, meal_id, storage_id, num_lockers)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """, (passenger_id, route_id, vehicle_id, seat_number, booking_date, travel_date, meal_id, storage_id, num_lockers))
+        conn.commit()
+        bid = cursor.lastrowid
+        print(f"\nBooking created successfully with booking_id = {bid}.")
+
+        # ---- Calculate total fare ----
+        #  Get route fare
+        cursor.execute("SELECT fare FROM routes WHERE route_id = ?;", (route_id,))
+        fare = cursor.fetchone()[0]
+
+        # Get meal price (if any)
+        meal_price = 0
+        if meal_id:
+            cursor.execute("SELECT price FROM meal WHERE meal_id = ?;", (meal_id,))
+            meal_price = cursor.fetchone()[0]
+
+        # Storage charges (₹10 per locker)
+        storage_charges = num_lockers * 10
+
+        total_amount = fare + meal_price + storage_charges
+
+        print(f"\n Total Amount to Pay = ₹{total_amount:.2f}")
+        print(f"   (Fare: ₹{fare} + Meal: ₹{meal_price} + Storage: ₹{storage_charges})\n")
+
+    except Exception as e:
+        print("\nError while adding booking:", e)
+    finally:
+        conn.close()
+
+    
+    #**************** view booking ********************
+def view_bookings():
+    print("\n--- View All Bookings ---")
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+
+    # Join multiple tables to show complete booking info
+    query = """
+    SELECT 
+        b.booking_id,
+        p.name AS passenger_name,
+        r.source || ' -> ' || r.destination AS route,
+        v.vehicle_id,
+        v.vehicle_type,
+        b.seat_number,
+        b.booking_date,
+        b.travel_date,
+        IFNULL(m.food_name, 'None') AS meal,
+        IFNULL(b.storage_id, 'None') AS storage_id,
+        IFNULL(b.num_lockers, 0) AS lockers
+    FROM booking b
+    JOIN passenger p ON b.passenger_id = p.passenger_id
+    JOIN routes r ON b.route_id = r.route_id
+    LEFT JOIN vehicle v ON b.vehicle_id = v.vehicle_id
+    LEFT JOIN meal m ON b.meal_id = m.meal_id
+    ORDER BY b.booking_id;
+    """
+    cursor.execute(query)
+    rows = cursor.fetchall()
+
+    if not rows:
+        print("\nNo bookings found.\n")
+    else:
+        print("\nBookings:")
+        print("{:<5} {:<15} {:<20} {:<8} {:<12} {:<8} {:<12} {:<12} {:<10} {:<10} {:<8}".format(
+            "ID", "Passenger", "Route", "VehID", "Vehicle", "Seat", "BookDate", "TravelDate", "Meal", "StorageID", "Lockers"))
+        print("-" * 125)
+
+        for r in rows:
+            print("{:<5} {:<15} {:<20} {:<8} {:<12} {:<8} {:<12} {:<12} {:<10} {:<10} {:<8}".format(*r))
+        print()
+
+    conn.close()
+
+#************** remove booking *****************
+
+def remove_booking_interactive():
+    print("\n--- Remove Booking ---")
+
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+
+    # Step 1: Show all bookings
+    cursor.execute("""
+    SELECT 
+        b.booking_id,
+        p.passenger_id,
+        p.name,
+        r.source || ' -> ' || r.destination AS route,
+        b.travel_date
+    FROM booking b
+    JOIN passenger p ON b.passenger_id = p.passenger_id
+    JOIN routes r ON b.route_id = r.route_id
+    ORDER BY b.booking_id;
+    """)
+    rows = cursor.fetchall()
+
+    if not rows:
+        print("\nNo bookings found.\n")
+        conn.close()
+        return
+
+    print("\nBookings:")
+    print("{:<5} {:<20} {:<25} {:<12}".format("ID", "Passenger", "Route", "TravelDate"))
+    print("-" * 70)
+    for r in rows:
+        print("{:<5} {:<20} {:<25} {:<12}".format(r[0], r[2], r[3], r[4]))
+
+    # Step 2: Ask user which booking to delete
+    booking_id_str = input("\nEnter booking_id to remove: ").strip()
+    while not booking_id_str.isdigit():
+        booking_id_str = input("Invalid input. Enter booking_id again: ").strip()
+    booking_id = int(booking_id_str)
+
+    # Step 3: Find corresponding passenger_id
+    cursor.execute("SELECT passenger_id FROM booking WHERE booking_id = ?;", (booking_id,))
+    result = cursor.fetchone()
+    if not result:
+        print("\nBooking not found.\n")
+        conn.close()
+        return
+    passenger_id = result[0]
+
+    # Step 4: Delete booking + passenger
+    try:
+        cursor.execute("DELETE FROM booking WHERE booking_id = ?;", (booking_id,))
+        cursor.execute("DELETE FROM passenger WHERE passenger_id = ?;", (passenger_id,))
+        conn.commit()
+        print(f"\n✅ Booking {booking_id} and Passenger {passenger_id} deleted successfully.\n")
+    except Exception as e:
+        print("\nError deleting booking:", e)
+    finally:
+        conn.close()
+
+
+#************** Main function *********************
+
+def main_menu():
+    init_db()
+    while True:
+        print("=== Transport Management System ===")
+        print("1. Add vehicle")
+        print("2. View vehicles")
+        print("3. Add route")
+        print("4. View routes")
+        print("5. Add meal")
+        print("------------------------------------")
+        print("6. Add passenger")
+        print("7. View passengers")
+        print("8. Add booking")
+        print("9. View bookings")
+        print("------------------------------------")
+        print("10. Remove booking")
+        print("11. Exit")
+
+        choice = input("Enter your choice (1-12): ").strip()
+
+        if choice == '1':  add_vehicle_interactive()
+        elif choice == '2':  view_vehicles()
+        elif choice == '3': add_route_interactive()
+        elif choice == '4':  view_routes()
+        elif choice == '5': add_meal_interactive()
+        elif choice == '6': add_passenger_interactive()
+        elif choice == '7': view_passengers()
+        elif choice == '8': add_booking_interactive()
+        elif choice == '9': view_bookings()
+        elif choice == '10': remove_booking_interactive()
+        elif choice == '11':
+            print("Goodbye!")
+            break
+        else:
+         print("Invalid choice. Please enter a number between 1 and 11.\n")
+
+
+if __name__ == "__main__":
+    main_menu()
